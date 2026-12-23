@@ -1,0 +1,79 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  ios:
+    name: Build unsigned iOS app (.ipa)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pillow for icons
+        run: python3 -m pip install --break-system-packages pillow || python3 -m pip install --user pillow
+      - name: Generate app icons
+        run: python3 tools/generate_icons.py
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build unsigned Release app
+        run: xcodebuild -project ThottamFocus.xcodeproj -scheme ThottamFocus -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/ThottamFocus.app Payload/
+          zip -r ThottamFocus.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThottamFocus-iOS
+          path: ThottamFocus.ipa
+          if-no-files-found: error
+  android:
+    name: Build Android app (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pillow for icons
+        run: python3 -m pip install --break-system-packages pillow || python3 -m pip install --user pillow
+      - name: Generate app icons
+        run: python3 tools/generate_icons.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Download Gradle 8.7
+        run: |
+          curl -sL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          echo "/tmp/gradle-8.7/bin" >> "$GITHUB_PATH"
+      - name: Build APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk ThottamFocus.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThottamFocus-Android
+          path: ThottamFocus.apk
+          if-no-files-found: error
+  publish:
+    name: Publish .ipa and .apk to release
+    needs: [ios, android]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ThottamFocus-iOS
+      - uses: actions/download-artifact@v4
+        with:
+          name: ThottamFocus-Android
+      - name: Create/update v1.0.0 release with both files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create v1.0.0 --repo "$GITHUB_REPOSITORY" --title "Thottam Focus v1.0.0" --notes "Free focus timer — focus pannunga, thottam valarkalam. No login, no payments. Android: install the .apk directly. iPhone: .ipa is unsigned — sign with your own Apple ID (e.g. AltStore) to sideload."
+          gh release upload v1.0.0 ThottamFocus.ipa ThottamFocus.apk --repo "$GITHUB_REPOSITORY" --clobber
